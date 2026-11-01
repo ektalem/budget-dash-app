@@ -251,7 +251,6 @@ input,select,textarea{max-width:100%}
   <div class="mois-nav"><button class="b small" id="ac-prec">‹</button><b id="ac-mois">—</b><button class="b small" id="ac-suiv">›</button></div>
   <div class="card"><div class="chiffres" id="ac-chiffres"></div></div>
   <div class="card" id="ac-todo-card"><h2>À faire</h2><ul class="todo" id="ac-todo"></ul></div>
-  <div class="card" id="ac-ehpad-card"><h2 title="(facturé EHPAD du mois − part fixe) ÷ 2, moins les virements pro → perso rattachés à l'EHPAD, cumulé depuis ton premier export Doctolib">EHPAD : ce que tu peux te virer</h2><div id="ac-ehpad"></div></div>
   <div class="card"><h2 title="D'où vient l'argent du mois, où il va. Clique sur une famille pour la déplier, sur une sous-catégorie pour voir ses lignes.">Où va l'argent</h2><div class="sankey" id="s-analyse"></div></div>
   <div class="card hidden" id="gr-detail-card">
     <div class="row" style="justify-content:space-between"><h2 style="margin:0" id="gr-detail-titre">Détail</h2><div class="row"><button class="b small" id="gr-detail-ops">Voir dans Opérations</button><button class="b small" id="gr-detail-fermer">Fermer</button></div></div>
@@ -302,6 +301,7 @@ input,select,textarea{max-width:100%}
 <section class="screen" id="screen-pro">
   <div class="mois-nav"><button class="b small" id="pr-prec">‹</button><b id="pr-mois-lbl">—</b><button class="b small" id="pr-suiv">›</button></div>
   <div class="card"><div class="chiffres" id="pr-chiffres"></div></div>
+  <div class="card" id="ac-ehpad-card"><h2 title="(facturé EHPAD du mois − part fixe) ÷ 2, moins les virements pro → perso rattachés à l'EHPAD, cumulé depuis ton premier export Doctolib">EHPAD : ce que tu peux te virer</h2><div id="ac-ehpad"></div></div>
   <div class="card"><h2 title="Clique sur un montant pour voir les opérations">Détail du mois</h2><div id="pr-detail"></div></div>
   <div class="card"><h2>Mois par mois</h2><div style="overflow:auto"><table id="pr-table"><thead><tr><th>Mois</th><th style="text-align:right">Encaissé</th><th style="text-align:right">Rétrocessions</th><th style="text-align:right">Repas</th><th style="text-align:right">Frais</th><th style="text-align:right">Cotisations</th><th style="text-align:right">Versé au perso</th></tr></thead><tbody></tbody></table></div></div>
 </section>
@@ -373,7 +373,7 @@ input,select,textarea{max-width:100%}
 <script>
 'use strict';
 // ============================================================ CORE (sans DOM)
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const SCHEMA = 1;
 
 const util = {
@@ -2464,7 +2464,7 @@ async function importerFichiers(files) {
   const n = recategoriser();
   rendreImport(resultats, n);
   await sauver();
-  if (nd) montrerEcran('accueil');
+  if (nd) montrerEcran('pro');
 }
 // exports Doctolib de la session (jamais enregistrés tels quels : seuls les agrégats mensuels et les séances anonymisées le sont)
 const docto = { exports: [] };
@@ -2475,7 +2475,7 @@ function doctoAppliquer() {
   docto.exports = []; marquer('data'); return r.mois.length;
 }
 function rendreImport(res, n) {
-  $('#import-resultat').innerHTML = res.map(r => r.type === 'doctolib' ? `<div class="card" style="margin:8px 0;background:#fafaf7"><b>${esc(r.fichier)}</b> — export Doctolib${r.structure ? ' (' + esc(r.structure) + ')' : ''} : ${r.lues} séance(s) lue(s) → carte <b>EHPAD</b> de l'accueil. Aucun nom de patient n'est conservé.</div>` : `
+  $('#import-resultat').innerHTML = res.map(r => r.type === 'doctolib' ? `<div class="card" style="margin:8px 0;background:#fafaf7"><b>${esc(r.fichier)}</b> — export Doctolib${r.structure ? ' (' + esc(r.structure) + ')' : ''} : ${r.lues} séance(s) lue(s) → onglet <b>Pro</b>, carte EHPAD. Aucun nom de patient n'est conservé.</div>` : `
     <div class="card" style="margin:8px 0;background:#fafaf7">
       <b>${esc(r.fichier)}</b> — ${r.lues} ligne(s) lue(s)${Object.keys(r.comptes).length ? ' (' + Object.entries(r.comptes).map(([c, k]) => `${c} : ${k}`).join(', ') + ')' : ''}
       → <span class="${r.inserees ? 'test-ok' : 'muted'}">${r.inserees ?? 0} insérée(s)</span>, ${r.doublons ?? 0} doublon(s) ignoré(s)
@@ -2683,6 +2683,7 @@ function rendrePro() {
   if (!proMois || !mois.includes(proMois)) proMois = mois[mois.length - 1] || null;
   const i = mois.indexOf(proMois);
   $('#pr-mois-lbl').textContent = moisLisible(proMois); $('#pr-prec').disabled = i <= 0; $('#pr-suiv').disabled = i < 0 || i >= mois.length - 1;
+  rendreEhpad(pro.ehpad(etat.data, etat.rules));
   if (!proMois) { $('#pr-chiffres').innerHTML = ''; $('#pr-detail').innerHTML = '<p class="muted small">Importe le CSV du compte pro (Opérations › Importer).</p>'; $('#pr-table tbody').innerHTML = ''; return; }
   const r = proMoisCalc(proMois), prev = i > 0 ? proMoisCalc(mois[i - 1]) : null;
   const chiffre = (lbl, val, delta, cls, filtre) => `<div class="chiffre"${filtre || ''}><div class="lbl">${lbl}</div><div class="big ${cls || ''}">${val}</div>${delta}</div>`;
@@ -2724,12 +2725,12 @@ function deltaHtml(cur, prev, inverse) { if (prev === null || prev === undefined
 let acMois = null;
 function rendreAccueil() {
   if (!$('#screen-accueil').classList.contains('on')) return;
-  if (!etat.data) { $('#ac-chiffres').innerHTML = ''; $('#ac-todo').innerHTML = '<li><span class="txt">Connecte-toi, puis importe des CSV.</span></li>'; $('#ac-ehpad').innerHTML = ''; return; }
+  if (!etat.data) { $('#ac-chiffres').innerHTML = ''; $('#ac-todo').innerHTML = '<li><span class="txt">Connecte-toi, puis importe des CSV.</span></li>'; return; }
   const mois = stats.mois(etat.data), moisP = bord.moisCompte(etat.data, 'perso').filter(m => bord.perso(etat.data, m).depenses > 0);
   if (!acMois || !mois.includes(acMois)) acMois = moisP[moisP.length - 1] || mois[mois.length - 1] || null;
   const i = mois.indexOf(acMois), prec = i > 0 ? mois[i - 1] : null;
   $('#ac-mois').textContent = moisLisible(acMois); $('#ac-prec').disabled = i <= 0; $('#ac-suiv').disabled = i < 0 || i >= mois.length - 1;
-  if (!acMois) { $('#ac-chiffres').innerHTML = ''; $('#ac-todo').innerHTML = '<li><span class="txt">Importe des CSV pour commencer.</span></li>'; $('#s-analyse').innerHTML = ''; rendreEhpad(pro.ehpad(etat.data, etat.rules)); return; }
+  if (!acMois) { $('#ac-chiffres').innerHTML = ''; $('#ac-todo').innerHTML = '<li><span class="txt">Importe des CSV pour commencer.</span></li>'; $('#s-analyse').innerHTML = ''; return; }
   const p = bord.perso(etat.data, acMois), pp = prec ? bord.perso(etat.data, prec) : null;
   const chiffre = (lbl, val, delta, cls, filtre) => `<div class="chiffre"${filtre || ''}><div class="lbl">${lbl}</div><div class="big ${cls || ''}">${val}</div>${delta}</div>`;
   $('#ac-chiffres').innerHTML = chiffre('Revenus', fmtE(p.revenus), deltaHtml(p.revenus, pp && pp.revenus), '', df('perso', 'REV', acMois)) + chiffre('Dépenses', fmtE(p.depenses), deltaHtml(p.depenses, pp && pp.depenses, true), '', df('perso', 'DEP', acMois)) + chiffre('Épargne', fmtE(p.epargne), `<span class="delta">${p.taux === null ? '' : pct(p.taux) + ' des revenus'}</span>`, '', df('perso', 'EPG', acMois));
@@ -2745,14 +2746,13 @@ function rendreAccueil() {
   const eh = pro.ehpad(etat.data, etat.rules);
   if (eh.depuis) {
     const manq = eh.manquants.filter(m => m < auj);
-    if (manq.length) items.push({ ico: '🩺', titre: `Export Doctolib manquant : ${manq.map(moisLisible).join(', ')}`, sous: 'Opérations › Importer, export « Détails du chiffre d\'affaires » de l\'EHPAD', go: 'import' });
-    if (eh.aRattacher.length) items.push({ ico: '💸', titre: `${eh.aRattacher.length} virement${eh.aRattacher.length > 1 ? 's' : ''} pro → perso à rattacher (EHPAD ou Nice)`, sous: 'un clic sous la carte EHPAD', go: 'ehpad' });
+    if (manq.length) items.push({ ico: '🩺', titre: `Export Doctolib manquant : ${manq.map(moisLisible).join(', ')}`, sous: 'Opérations › Importer, export « Détails du chiffre d\'affaires » de l\'EHPAD (pour l\'onglet Pro)', go: 'import' });
+    if (eh.aRattacher.length) items.push({ ico: '💸', titre: `${eh.aRattacher.length} virement${eh.aRattacher.length > 1 ? 's' : ''} pro → perso à rattacher (EHPAD ou Nice)`, sous: 'onglet Pro, carte EHPAD', go: 'pro' });
   }
   if (!etat.rules.config.titulaire && etat.data.operations.some(o => /^VIR INST /.test(o.cle))) { const dev = engine.devinerTitulaire(etat.data); items.push({ ico: '🔄', titre: dev ? `Tes virements à toi-même : « ${dev} », c'est toi ?` : 'Ton nom, pour reconnaître tes virements à toi-même', sous: dev ? 'un clic et ils se classent seuls, pour toujours' : 'Réglages › Paramètres', go: dev ? 'titulaire:' + dev : 'avance' }); }
   $('#ac-todo-card').classList.toggle('hidden', !items.length);
   $('#ac-todo').innerHTML = items.map(t => `<li data-go="${t.go}"><span class="ico">${t.ico}</span><span class="txt">${esc(t.titre)}<small>${esc(t.sous)}</small></span><span class="chev">›</span></li>`).join('');
-  $('#ac-todo').querySelectorAll('li[data-go]').forEach(li => li.onclick = async () => { const g = li.dataset.go; if (g.startsWith('titulaire:')) { etat.rules.config.titulaire = g.slice(10); marquer('rules'); recategoriser(); toast('Titulaire enregistré : tes virements à toi-même sont classés', 'ok'); await sauver(); } else if (g === 'ehpad') $('#ac-ehpad-card').scrollIntoView({ behavior: 'smooth', block: 'start' }); else montrerEcran(g); });
-  rendreEhpad(eh);
+  $('#ac-todo').querySelectorAll('li[data-go]').forEach(li => li.onclick = async () => { const g = li.dataset.go; if (g.startsWith('titulaire:')) { etat.rules.config.titulaire = g.slice(10); marquer('rules'); recategoriser(); toast('Titulaire enregistré : tes virements à toi-même sont classés', 'ok'); await sauver(); } else montrerEcran(g); });
   // flux dépliable + détail
   an.valeur = acMois;
   if (libOk()) rendreSankey('s-analyse', graphes.sankeyPerso(etat.data, [acMois], an.deplie), (n) => {
@@ -2765,7 +2765,7 @@ function rendreAccueil() {
   else $('#s-analyse').innerHTML = '<p class="muted small">graphiques indisponibles</p>';
   rendreGrDetail([acMois]);
 }
-// Carte EHPAD (v1.2) : reste cumulé à se virer, détail par mois, virements pro → perso à rattacher d'un clic
+// Carte EHPAD (v1.2, onglet Pro) : reste cumulé à se virer, détail par mois, virements pro → perso à rattacher d'un clic
 function rendreEhpad(eh) {
   const z = $('#ac-ehpad'); const c = eh.cfg;
   if (!eh.depuis) { z.innerHTML = `<p class="muted small" style="margin:0">Dépose ton export Doctolib de l'EHPAD (Opérations › Importer, « Détails du chiffre d'affaires », .xlsx) : la carte calcule (facturé − ${c.ehpad_fixe} €) ÷ 2 et déduit ce que tu t'es déjà viré.</p>`; return; }
@@ -2783,7 +2783,7 @@ function rendreEhpad(eh) {
     const o = etat.data.operations.find(x => x.id === b.closest('[data-ratt]').dataset.ratt); if (!o) return;
     engine.rattacher(etat.data, etat.rules, o, b.dataset.e); marquer('data'); marquer('rules');
     toast(b.dataset.e ? `Virement du ${o.date_op} rattaché à ${b.dataset.e === 'NICE' ? 'Nice' : 'l\'EHPAD'}` : `Virement du ${o.date_op} : plus rattaché`, 'ok');
-    rendreAccueil(); await sauver();
+    rendrePro(); await sauver();
   });
 }
 $('#ac-prec').onclick = () => { const m = stats.mois(etat.data), i = m.indexOf(acMois); if (i > 0) { acMois = m[i - 1]; rendreAccueil(); } };
