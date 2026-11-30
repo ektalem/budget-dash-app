@@ -223,6 +223,16 @@ input,select,textarea{max-width:100%}
 <section id="ecran-connexion" class="hidden">
   <div class="card" style="max-width:520px;margin:20px auto">
     <h2>Connexion</h2>
+    <div id="gh-jeton" class="hidden">
+      <p class="small" style="margin:0 0 8px">🔑 GitHub refuse le token mémorisé (expiré ou révoqué). Colle le nouveau token et ton code : la clé mémorisée suffit, pas besoin de la phrase.</p>
+      <label class="small">Nouveau token<br><input id="gh-jeton-token" type="password" autocomplete="off" style="width:min(420px,100%)"></label>
+      <div class="row" style="align-items:flex-end;margin-top:6px">
+        <label class="small">Code<br><input id="gh-jeton-code" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" style="width:120px"></label>
+        <button class="b primary" id="gh-jeton-btn">Reprendre</button>
+        <button class="b" id="gh-jeton-phrase">Phrase à la place</button>
+      </div>
+      <p class="small" id="gh-jeton-msg" style="color:#b42318;margin:8px 0 0"></p>
+    </div>
     <div id="gh-ouvrir" class="hidden">
       <p class="small" id="gh-ouvrir-msg" style="margin:0 0 8px">Saisis ton code.</p>
       <div class="row" style="align-items:flex-end">
@@ -347,6 +357,7 @@ input,select,textarea{max-width:100%}
     <p class="small" id="sync-etat" style="margin:0 0 8px"></p>
     <div class="row">
       <button class="b" id="btn-verifier">Vérifier GitHub</button>
+      <button class="b" id="gh-jeton-changer">Mettre à jour le token</button>
       <button class="b" id="gh-phrase-changer">Changer la phrase</button>
       <button class="b" id="gh-deconnecter">Déconnecter cet appareil</button>
     </div>
@@ -373,7 +384,7 @@ input,select,textarea{max-width:100%}
 <script>
 'use strict';
 // ============================================================ CORE (sans DOM)
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.2.2';
 const SCHEMA = 1;
 
 const util = {
@@ -2214,7 +2225,7 @@ const backendGitHub = {
     } catch (e) {
       this.enAttente = true;
       if (e.code === 'RESEAU') { if (env) await this.garderLocal(env, this.sha, true); this.majSync('horsligne'); this.timer = setTimeout(() => this.pousser(), SYNC_RETENTATIVE); }
-      else { this.majSync('erreur', e.message); toast('Envoi vers GitHub impossible : ' + e.message, 'bad'); }
+      else { this.majSync('erreur', e.message); toast(e.code === 'TOKEN' ? 'GitHub refuse le token (expiré ?) : Plus › Avancé › « Mettre à jour le token ». Le travail reste sur cet appareil.' : 'Envoi vers GitHub impossible : ' + e.message, 'bad'); }
     } finally { this.enCours = false; }
   },
   async envoyerMaintenant() { if (this.enAttente && !this.enCours) { clearTimeout(this.timer); await this.pousser(); } },
@@ -2312,8 +2323,10 @@ const NAV_PARENT = { boite: 'accueil', avance: 'plus', categories: 'plus' };
 function montrerEcran(nom) { if (nom !== 'import') { $('#lot-bar').classList.add('hidden'); $('#cat-picker').classList.add('hidden'); } const nav = NAV_PARENT[nom] || nom; document.querySelectorAll('#nav button').forEach(x => x.classList.toggle('on', x.dataset.screen === nav)); document.querySelectorAll('section.screen').forEach(s => s.classList.toggle('on', s.id === 'screen-' + nom)); etat.editionId = null; window.scrollTo(0, 0); toutRendre(); }
 // écran de connexion seul (nav et écrans masqués) ou application
 function montrerApp(connecte) { $('#ecran-connexion').classList.toggle('hidden', connecte); $('#nav').classList.toggle('hidden', !connecte); document.querySelectorAll('section.screen').forEach(s => { s.classList.toggle('hidden', !connecte); if (!connecte) s.classList.remove('on'); }); if (!connecte) { $('#annuler-bar').classList.add('hidden'); } else if (!document.querySelector('section.screen.on')) montrerEcran('accueil'); }
-function montrerFormulaireGitHub(msg) { montrerApp(false); $('#gh-form').classList.remove('hidden'); $('#gh-ouvrir').classList.add('hidden'); $('#gh-msg').textContent = msg || ''; if (msg) $('#gh-phrase').focus(); }
-function montrerCode(msg) { montrerApp(false); $('#gh-form').classList.add('hidden'); $('#gh-ouvrir').classList.remove('hidden'); $('#gh-ouvrir-msg').textContent = msg || 'Saisis ton code.'; $('#gh-ouvrir-code').value = ''; $('#gh-ouvrir-code').focus(); }
+function montrerFormulaireGitHub(msg) { montrerApp(false); $('#gh-form').classList.remove('hidden'); $('#gh-ouvrir').classList.add('hidden'); $('#gh-jeton').classList.add('hidden'); $('#gh-msg').textContent = msg || ''; if (msg) $('#gh-phrase').focus(); }
+// token refusé alors que la clé est mémorisée ici (v1.2.2) : nouveau token + code, sans la phrase
+function montrerJeton(msg) { montrerApp(false); $('#gh-form').classList.add('hidden'); $('#gh-ouvrir').classList.add('hidden'); $('#gh-jeton').classList.remove('hidden'); $('#gh-jeton-msg').textContent = msg || ''; $('#gh-jeton-token').value = ''; $('#gh-jeton-code').value = ''; $('#gh-jeton-token').focus(); }
+function montrerCode(msg) { montrerApp(false); $('#gh-form').classList.add('hidden'); $('#gh-jeton').classList.add('hidden'); $('#gh-ouvrir').classList.remove('hidden'); $('#gh-ouvrir-msg').textContent = msg || 'Saisis ton code.'; $('#gh-ouvrir-code').value = ''; $('#gh-ouvrir-code').focus(); }
 function deconnecterUI(msg) { backendGitHub.cle = null; backendGitHub.cfg = null; backendGitHub.cache = { rules: null, data: null }; backendGitHub.majSync('deconnecte'); montrerFormulaireGitHub(msg); }
 // clé mémorisée = clé brute chiffrée par le code (idb « cle.protegee ») ; jamais la clé en clair, jamais la phrase
 async function memoriserCle(brute, code) { await idb.set('cle.protegee', brute && code ? await chiffre.proteger(brute, code) : null); await idb.set('cle.essais', 0); }
@@ -2331,7 +2344,11 @@ function lireFormulaireGitHub() {
 async function ouvrirApp() {
   montrerApp(true); majBoutons();
   try { const r = await backendGitHub.tirer(); if (r.absent && !backendGitHub.kdf) { deconnecterUI('Le fichier chiffré a disparu du dépôt : reconnecte-toi avec la phrase pour le recréer'); return false; } }
-  catch (e) { if (e.code === 'PHRASE') await idb.set('cle.protegee', null); deconnecterUI(e.code === 'PHRASE' ? 'La phrase de passe a changé sur un autre appareil : saisis la phrase actuelle' : e.message); return false; }
+  catch (e) {
+    if (e.code === 'PHRASE') await idb.set('cle.protegee', null);
+    if ((e.code === 'TOKEN' || e.code === 'DEPOT') && (await idb.get('cle.protegee'))) { backendGitHub.cle = null; backendGitHub.cfg = null; backendGitHub.majSync('deconnecte'); montrerJeton(e.code === 'TOKEN' ? '' : e.message); return false; }
+    deconnecterUI(e.code === 'PHRASE' ? 'La phrase de passe a changé sur un autre appareil : saisis la phrase actuelle' : e.message); return false;
+  }
   await store.charger();
   backendGitHub.majSync(backendGitHub.enAttente ? 'attente' : 'synchronise');
   return true;
@@ -2360,7 +2377,7 @@ async function connecterGitHub() {
     $('#gh-phrase').value = ''; $('#gh-token').value = ''; $('#gh-code').value = ''; $('#gh-msg').textContent = '';
     if (await ouvrirApp()) { if (lu.absent) backendGitHub.envoyerMaintenant(); toast(lu.absent ? 'Connecté : fichier chiffré créé sur GitHub' : 'Connecté', 'ok'); }
   } catch (e) {
-    deconnecterUI(e.message);
+    deconnecterUI(e.code === 'PHRASE' && /déchiffrement/.test(e.message) ? 'Token accepté, mais mauvaise phrase de passe : c\'est la dernière phrase choisie qui compte (changée le 28/10/2026 depuis le PC).' : e.message);
   } finally { bouton.disabled = false; majBoutons(); }
 }
 $('#gh-connecter').onclick = () => connecterGitHub();
@@ -2385,6 +2402,40 @@ async function ouvrirParCode() {
   finally { $('#gh-ouvrir-btn').disabled = false; }
 }
 $('#gh-ouvrir-btn').onclick = () => ouvrirParCode();
+async function reprendreAvecJeton() {
+  const prefs = ghPrefs.lire(), protegee = await idb.get('cle.protegee');
+  if (!prefs || !protegee) { montrerFormulaireGitHub('Saisis le token et la phrase de passe'); return; }
+  const token = $('#gh-jeton-token').value.trim(); if (!token) { $('#gh-jeton-msg').textContent = 'Token manquant'; return; }
+  $('#gh-jeton-btn').disabled = true; $('#gh-jeton-msg').textContent = '';
+  try {
+    let cle; try { cle = await chiffre.liberer(protegee, $('#gh-jeton-code').value); }
+    catch (e) {
+      if (e.code !== 'CODE') throw e;
+      const essais = ((await idb.get('cle.essais')) || 0) + 1; await idb.set('cle.essais', essais);
+      if (essais >= MAX_ESSAIS_CODE) { await idb.set('cle.protegee', null); montrerFormulaireGitHub(`${MAX_ESSAIS_CODE} codes incorrects : la clé mémorisée a été effacée, saisis la phrase de passe`); return; }
+      $('#gh-jeton-msg').textContent = `Code incorrect (${MAX_ESSAIS_CODE - essais} essai(s) restant(s))`; return;
+    }
+    const cfg = { owner: prefs.owner, repo: prefs.repo, branche: prefs.branche || 'main', token };
+    await github.verifierDepot(cfg);
+    await idb.set('cle.essais', 0);
+    ghPrefs.ecrire(Object.assign({}, prefs, { token: prefs.souvenir === false ? null : token }));
+    backendGitHub.cfg = cfg; backendGitHub.cle = cle;
+    if (await ouvrirApp()) toast('Token mis à jour', 'ok');
+  } catch (e) { $('#gh-jeton-msg').textContent = e.message; }
+  finally { $('#gh-jeton-btn').disabled = false; }
+}
+$('#gh-jeton-btn').onclick = () => reprendreAvecJeton();
+$('#gh-jeton-code').onkeydown = e => { if (e.key === 'Enter') reprendreAvecJeton(); };
+$('#gh-jeton-phrase').onclick = () => montrerFormulaireGitHub('Saisis le nouveau token et la phrase de passe actuelle');
+$('#gh-jeton-changer').onclick = async () => {
+  if (!backendGitHub.cfg) return;
+  const token = (prompt('Nouveau token GitHub (fine-grained, limité à ce dépôt, Contents lecture/écriture) :') || '').trim(); if (!token) return;
+  const cfg = Object.assign({}, backendGitHub.cfg, { token });
+  try { await github.verifierDepot(cfg); } catch (e) { toast(e.message, 'bad'); return; }
+  backendGitHub.cfg = cfg; const prefs = ghPrefs.lire(); if (prefs) ghPrefs.ecrire(Object.assign({}, prefs, { token: prefs.souvenir === false ? null : token }));
+  toast('Token mis à jour', 'ok');
+  if (backendGitHub.enAttente) backendGitHub.planifier(500); else store.verifier({ silencieux: true });
+};
 $('#gh-ouvrir-code').onkeydown = e => { if (e.key === 'Enter') ouvrirParCode(); };
 $('#gh-ouvrir-phrase').onclick = async () => { await idb.set('cle.protegee', null); montrerFormulaireGitHub('Saisis la phrase de passe (et un nouveau code pour que cet appareil s\'en souvienne)'); };
 $('#gh-phrase-changer').onclick = async () => {
