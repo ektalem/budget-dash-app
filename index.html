@@ -384,7 +384,7 @@ input,select,textarea{max-width:100%}
 <script>
 'use strict';
 // ============================================================ CORE (sans DOM)
-const APP_VERSION = '1.2.2';
+const APP_VERSION = '1.2.3';
 const SCHEMA = 1;
 
 const util = {
@@ -535,6 +535,23 @@ const csv = {
     res.total = Math.round(res.total * 100) / 100;
     return res;
   },
+  // en-tête Boursorama → index des colonnes utiles ; positions historiques (12 colonnes) sans en-tête ou si un nom manque
+  colonnes(entete) {
+    const defaut = { date: 0, libelle: 2, suggere: 3, categorie: 4, parent: 5, montant: 6, compte: 9, solde: 10 };
+    if (!entete) return Object.assign({ max: 10 }, defaut);
+    const n = entete.map(x => norm.stripAccents(String(x || '')).toLowerCase().replace(/^\ufeff/, '').replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim());
+    const idx = (...noms) => { for (const k of noms) { const i = n.indexOf(k); if (i >= 0) return i; } return -1; };
+    const soldes = n.map((x, i) => x === 'solde' ? i : -1).filter(i => i >= 0);
+    const c = {
+      date: idx('date operation', 'dateop'), libelle: idx('libelle', 'label'), suggere: idx('libelle suggere', 'labelsuggested', 'supplierfound'),
+      categorie: idx('categorie', 'category'), parent: idx('categorie parente', 'categoryparent'),
+      montant: idx('montant', 'amount') >= 0 ? idx('montant', 'amount') : (soldes.length ? soldes[0] : -1),
+      compte: idx('libelle compte', 'accountlabel'), solde: idx('solde compte', 'accountbalance') >= 0 ? idx('solde compte', 'accountbalance') : (soldes.length > 1 ? soldes[soldes.length - 1] : -1)
+    };
+    if (c.date < 0 || c.libelle < 0 || c.montant < 0 || c.compte < 0) return Object.assign({ max: 10 }, defaut);
+    c.max = Math.max(c.date, c.libelle, c.montant, c.compte);
+    return c;
+  },
   dateAchat(libelle) { const m = /^(?:CARTE|AVOIR) (\d\d)\/(\d\d)\/(\d\d)/.exec(libelle); return m ? `20${m[3]}-${m[2]}-${m[1]}` : null; },
   type(libelle, montant) {
     const l = libelle.trim();
@@ -554,26 +571,29 @@ const csv = {
     if (!rows.length) { res.erreurs.push('fichier vide'); return res; }
     const aEntete = !/^\d{4}-\d\d-\d\d$/.test(rows[0][0] || '');
     const lignes = aEntete ? rows.slice(1) : rows;
+    // colonnes repérées par leur nom d'en-tête (v1.2.3) : Boursorama a inséré « Tags » en 4e position le 30/11/2026, ce qui décalait tout.
+    // Le premier « Solde » est le montant de l'opération, le dernier le solde du compte après l'opération. Sans en-tête : anciennes positions (12 colonnes).
+    const C = csv.colonnes(aEntete ? rows[0] : null);
     lignes.forEach((r, i) => {
       const num = i + (aEntete ? 2 : 1);
-      if (r.length < 10) { res.erreurs.push(`ligne ${num} : ${r.length} colonnes au lieu de 12`); return; }
-      const date_op = (r[0] || '').trim();
+      if (r.length <= C.max) { res.erreurs.push(`ligne ${num} : ${r.length} colonnes, au moins ${C.max + 1} attendues`); return; }
+      const date_op = (r[C.date] || '').trim();
       if (!/^\d{4}-\d\d-\d\d$/.test(date_op)) { res.erreurs.push(`ligne ${num} : date "${date_op}" non ISO`); return; }
-      const libelle = (r[2] || '').trim();
-      const montant = csv.montant(r[6]);
-      if (montant === null) { res.erreurs.push(`ligne ${num} : montant "${r[6]}" illisible`); return; }
-      const compte = csv.compte(r[9]);
-      if (!compte) { res.erreurs.push(`ligne ${num} : compte "${r[9]}" non reconnu (attendu BoursoBank, Compte Bourso Business, Livret A, LEP, LDDS ou PEA)`); return; }
+      const libelle = (r[C.libelle] || '').trim();
+      const montant = csv.montant(r[C.montant]);
+      if (montant === null) { res.erreurs.push(`ligne ${num} : montant "${r[C.montant]}" illisible`); return; }
+      const compte = csv.compte(r[C.compte]);
+      if (!compte) { res.erreurs.push(`ligne ${num} : compte "${r[C.compte]}" non reconnu (attendu BoursoBank, Compte Bourso Business, Livret A, LEP, LDDS ou PEA)`); return; }
       res.lues++; res.comptes[compte] = (res.comptes[compte] || 0) + 1;
-      // solde après opération (colonne 11, lue par position) : on garde celui de la ligne la plus récente du fichier
-      const solde = csv.montant(r[10]);
+      // solde après opération : on garde celui de la ligne la plus récente du fichier
+      const solde = C.solde >= 0 ? csv.montant(r[C.solde]) : null;
       if (solde !== null && (!res.soldes[compte] || date_op >= res.soldes[compte].date)) res.soldes[compte] = { date: date_op, montant: solde };
       const type = csv.type(libelle, montant);
       res.ops.push(modele.op({
         id: util.hash([compte, date_op, libelle, montant.toFixed(2)].join('|')),
         compte, type, date_op, date_achat: csv.dateAchat(libelle),
-        libelle, libelle_suggere: (r[3] || '').trim() || null,
-        cat_bourso: (r[4] || '').trim() || null, cat_bourso_parent: (r[5] || '').trim() || null,
+        libelle, libelle_suggere: (C.suggere >= 0 && r[C.suggere] || '').trim() || null,
+        cat_bourso: (C.categorie >= 0 && r[C.categorie] || '').trim() || null, cat_bourso_parent: (C.parent >= 0 && r[C.parent] || '').trim() || null,
         montant, cle: norm.cle(libelle), motif: type === 'interne_bourso' ? null : csv.motif(libelle),
         solde   // solde du compte après l'opération (colonne 11) : sert à la courbe de patrimoine des comptes d'épargne
       }));
@@ -2024,6 +2044,15 @@ const tests = {
     return [
       ['BOM retiré et guillemets gérés', () => eq(csv.parse('﻿a;"b;c";"d ""e"""\n1;2;3\n'), [['a', 'b;c', 'd "e"'], ['1', '2', '3']])],
       ['montant "2 752,68" (espace insécable) → 2752.68', () => csv.montant(`2${NB}752,68`) === 2752.68],
+      ['export Boursorama du 30/11/2026 (13 colonnes, « Tags » inséré en 4e) : montant, compte, solde, catégories lus par nom de colonne ; même id qu\'avec l\'ancien format', () => {
+        const e13 = '\ufeff"Date Opération";"Date Valeur";Libellé;Tags;"Libellé Suggéré";Catégorie;"Catégorie Parente";Solde;Commentaire;"Numéro Compte";"Libellé Compte";Solde;Pointage';
+        const l13 = `2026-11-03;2026-11-03;"CARTE 02/11/26 BOULANGERIE DU PORT CB*1234";;"Boulangerie Du Port";"Vie quotidienne";"Alimentation";"-4,50";;00012345678;BoursoBank;"1${NB}234,56";Non`;
+        const l12 = `2026-11-03;2026-11-03;"CARTE 02/11/26 BOULANGERIE DU PORT CB*1234";"Boulangerie Du Port";"Vie quotidienne";"Alimentation";"-4,50";;00012345678;BoursoBank;"1${NB}234,56";0`;
+        const a = csv.toOperations(csv.parse(e13 + '\n' + l13), 'n.csv'), b = csv.toOperations(csv.parse(entete + '\n' + l12), 'a.csv');
+        const o = a.ops[0], p = b.ops[0];
+        return a.erreurs.length === 0 && a.lues === 1 && o.montant === -4.5 && o.compte === 'perso' && o.libelle_suggere === 'Boulangerie Du Port' && o.cat_bourso === 'Vie quotidienne' && o.cat_bourso_parent === 'Alimentation' && a.soldes.perso.montant === 1234.56 && !!p && o.id === p.id && o.cle === p.cle;
+      }],
+      ['colonnes : sans en-tête ou en-tête inconnu → positions historiques', () => { const c = csv.colonnes(null), d = csv.colonnes(['a', 'b', 'c']); return c.montant === 6 && c.compte === 9 && c.solde === 10 && d.montant === 6; }],
       ['montant -360,00 → -360 ; illisible → null', () => csv.montant('-360,00') === -360 && csv.montant('abc') === null],
       ['clé : préfixe CARTE, suffixe CB*, chiffre final', () => norm.cle('CARTE 12/10/26 CARREFOUR CITY 2 CB*1234') === 'CARREFOUR CITY'],
       ['clé : nombre non final conservé, accents retirés', () => norm.cle('VIR SEPA CPAM 061 NICE') === 'VIR SEPA CPAM 061 NICE' && norm.cle('CARTE 01/10/26 Pâtisserie Côté Sud CB*9999') === 'PATISSERIE COTE SUD'],
