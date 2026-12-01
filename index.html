@@ -386,7 +386,7 @@ input,select,textarea{max-width:100%}
 <script>
 'use strict';
 // ============================================================ CORE (sans DOM)
-const APP_VERSION = '1.4.1';
+const APP_VERSION = '1.4.2';
 const SCHEMA = 1;
 
 const util = {
@@ -1762,7 +1762,8 @@ const pro = {
       const riquier = { ca, retro, retroSaisie, retroEstimee, confirmee: retroSaisie !== null, part: ca === null ? null : pro.r2((ca - (retro || 0)) * part / 100) };
       // EHPAD
       const facture = E ? pro.r2(E.facture) : null;
-      const ehpad = { facture, retro: c.ehpad_fixe, part: facture === null ? null : pro.r2((facture - c.ehpad_fixe) * part / 100) };
+      const ehpad = { facture, ca: E ? pro.r2(E.ca) : null, aFacturer: E ? pro.r2(E.aFacturer || 0) : null, seances: E ? E.seances : null, retro: c.ehpad_fixe, part: facture === null ? null : pro.r2((facture - c.ehpad_fixe) * part / 100) };
+      riquier.aFacturer = N ? pro.r2(N.aFacturer || 0) : null; riquier.facture = N ? pro.r2(N.facture) : null; riquier.seances = N ? N.seances : null;
       const versable = cloture ? pro.r2((riquier.part || 0) + (ehpad.part || 0)) : null;
       const verse = pro.r2(prel.filter(o => pro.moisPaye(o) === m).reduce((x, o) => x + Math.abs(o.montant), 0));
       cumul = pro.r2(cumul + (versable || 0) - verse);
@@ -2908,8 +2909,8 @@ function rendrePaie(x) {
     const R = m.riquier, E = m.ehpad;
     const retroCell = `<span style="white-space:nowrap">− <input type="number" step="0.01" min="0" class="e-retro" data-mois="${m.mois}" value="${R.retroSaisie === null ? '' : R.retroSaisie}" placeholder="${R.retroEstimee === null ? '' : R.retroEstimee}" style="width:92px;text-align:right" title="rétrocession demandée par les titulaires (feuille du mois)"> €${R.confirmee ? '' : ` <span class="small" style="color:var(--warn)" title="estimation ${x.cfg.nice_cabinet} % cabinet / ${x.cfg.nice_domicile} % domicile, en attendant la feuille">estimée</span>`}</span>`;
     return `<tr><td><b>${moisLisible(m.mois)}</b></td><td colspan="3"></td><td class="num"><b>${fmtE(m.versable)}</b></td></tr>
-      <tr class="small"><td style="padding-left:18px">↳ Cabinet Riquier</td><td class="num" title="chiffre d'affaires du mois (export Doctolib Nice)">CA ${fmtE(R.ca)}</td><td class="num">${retroCell}</td><td class="num muted">÷ 2</td><td class="num ${R.part < 0 ? 'neg' : ''}">${fmtE(R.part)}</td></tr>
-      <tr class="small"><td style="padding-left:18px">↳ EHPAD</td><td class="num" title="facturé du mois (export Doctolib EHPAD)">facturé ${fmtE(E.facture)}</td><td class="num">− ${fmtE(E.retro)}</td><td class="num muted">÷ 2</td><td class="num ${E.part < 0 ? 'neg' : ''}">${fmtE(E.part)}</td></tr>`;
+      <tr class="small"><td style="padding-left:18px">↳ Cabinet Riquier</td><td class="num" title="export Doctolib Nice : ${R.seances || 0} séances, CA ${fmtE(R.ca)}, facturé ${fmtE(R.facture)}, à facturer ${fmtE(R.aFacturer)}">CA ${fmtE(R.ca)}<br><span class="muted">facturé ${fmtE(R.facture)}</span></td><td class="num">${retroCell}</td><td class="num muted">÷ 2</td><td class="num ${R.part < 0 ? 'neg' : ''}">${fmtE(R.part)}</td></tr>
+      <tr class="small"><td style="padding-left:18px">↳ EHPAD${E.aFacturer ? ` <span style="color:var(--warn)" title="séances du mois encore « À facturer » dans l'export Doctolib : facture-les puis réimporte l'export, le facturé montera d'autant">· ${fmtE(E.aFacturer)} pas encore facturés</span>` : ''}</td><td class="num" title="export Doctolib EHPAD : ${E.seances || 0} séances, CA ${fmtE(E.ca)}, facturé ${fmtE(E.facture)}, à facturer ${fmtE(E.aFacturer)}">facturé ${fmtE(E.facture)}<br><span class="muted">CA ${fmtE(E.ca)}</span></td><td class="num">− ${fmtE(E.retro)}</td><td class="num muted">÷ 2</td><td class="num ${E.part < 0 ? 'neg' : ''}">${fmtE(E.part)}</td></tr>`;
   }).join('');
   const phrase = dernierClos ? `Riquier (${fmtE(dernierClos.riquier.ca)} − ${fmtE(dernierClos.riquier.retro)}${dernierClos.riquier.confirmee ? '' : ' estimés'}) ÷ 2 = <b>${fmtE(dernierClos.riquier.part)}</b> · EHPAD (${fmtE(dernierClos.ehpad.facture)} − ${fmtE(dernierClos.ehpad.retro)}) ÷ 2 = <b>${fmtE(dernierClos.ehpad.part)}</b>` : '';
   z.innerHTML = `<h2 style="margin:0 0 4px">À te verser pour le travail de ${dernierClos ? moisLisible(dernierClos.mois) : '—'}</h2>
