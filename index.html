@@ -309,11 +309,13 @@ input,select,textarea{max-width:100%}
 </section>
 
 <section class="screen" id="screen-pro">
-  <div class="mois-nav"><button class="b small" id="pr-prec">‹</button><b id="pr-mois-lbl">—</b><button class="b small" id="pr-suiv">›</button></div>
-  <div class="card"><div class="chiffres" id="pr-chiffres"></div></div>
-  <div class="card" id="ac-ehpad-card"><h2 title="(facturé EHPAD du mois − part fixe) ÷ 2, moins les virements pro → perso rattachés à l'EHPAD, cumulé depuis ton premier export Doctolib">EHPAD : ce que tu peux te virer</h2><div id="ac-ehpad"></div></div>
-  <div class="card"><h2 title="Clique sur un montant pour voir les opérations">Détail du mois</h2><div id="pr-detail"></div></div>
-  <div class="card"><h2>Mois par mois</h2><div style="overflow:auto"><table id="pr-table"><thead><tr><th>Mois</th><th style="text-align:right">Encaissé</th><th style="text-align:right">Rétrocessions</th><th style="text-align:right">Repas</th><th style="text-align:right">Frais</th><th style="text-align:right">Cotisations</th><th style="text-align:right">Versé au perso</th></tr></thead><tbody></tbody></table></div></div>
+  <div class="card" id="pr-paie-card"><div id="pr-paie"></div></div>
+  <details class="card" id="pr-compte"><summary style="cursor:pointer;font-weight:600">Ce qui passe sur le compte pro, mois par mois</summary>
+  <div class="mois-nav" style="margin-top:10px"><button class="b small" id="pr-prec">‹</button><b id="pr-mois-lbl">—</b><button class="b small" id="pr-suiv">›</button></div>
+  <div class="chiffres" id="pr-chiffres"></div>
+  <h2 title="Clique sur un montant pour voir les opérations" style="margin-top:12px">Détail du mois</h2><div id="pr-detail"></div>
+  <div id="ac-ehpad" class="hidden"></div>
+  <h2 style="margin-top:12px">Mois par mois</h2><div style="overflow:auto"><table id="pr-table"><thead><tr><th>Mois</th><th style="text-align:right">Encaissé</th><th style="text-align:right">Rétrocessions</th><th style="text-align:right">Repas</th><th style="text-align:right">Frais</th><th style="text-align:right">Cotisations</th><th style="text-align:right">Versé au perso</th></tr></thead><tbody></tbody></table></div></details>
 </section>
 
 <section class="screen" id="screen-categories">
@@ -384,7 +386,7 @@ input,select,textarea{max-width:100%}
 <script>
 'use strict';
 // ============================================================ CORE (sans DOM)
-const APP_VERSION = '1.2.3';
+const APP_VERSION = '1.3.0';
 const SCHEMA = 1;
 
 const util = {
@@ -938,6 +940,7 @@ const modele = {
       let compl = false;
       if (!o.poche && p.poche) { o.poche = p.poche; compl = true; }
       if (!o.mois_rattache && p.mois_rattache) { o.mois_rattache = p.mois_rattache; compl = true; }
+      if (!o.mois_paye && p.mois_paye) { o.mois_paye = p.mois_paye; compl = true; }
       if (!o.note && p.note && o.statut !== 'valide') { o.note = p.note; compl = true; }
       o.annotation = o.annotation || { tiers: null, note: null };
       for (const k of ['tiers', 'note']) if (!o.annotation[k] && p.annotation && p.annotation[k]) { o.annotation[k] = p.annotation[k]; compl = true; }
@@ -1300,6 +1303,8 @@ const engine = {
     if (a) { if (e) a.entite = e; else delete a.entite; }
     return e;
   },
+  // v1.3 : quel mois d'activité ce virement pro → perso paie-t-il ? null = défaut (le mois précédant sa date)
+  rattacherMois(op, mois) { op.mois_paye = mois && /^\d{4}-\d\d$/.test(mois) ? mois : null; return op.mois_paye; },
   motPrincipal(cle) {
     const s = cle.replace(/^(PRLV SEPA|VIR SEPA|VIR INST|TDF EMIS VIA CB)\s+/, '');
     return (s.split(' ')[0] || s).replace(/[^A-Z0-9'-]/g, '') || s;
@@ -1728,6 +1733,41 @@ const pro = {
     const verseEhpad = somme(prel.filter(o => o.entite === 'EHPAD')), verseNice = somme(prel.filter(o => o.entite === 'NICE')), nonAttribue = somme(prel.filter(o => !o.entite || o.entite === 'COMMUN' || o.entite === 'REMPLA'));
     return { depuis: mois[0], mois: mois.length, autorise: pro.r2(autorise), verseEhpad, verseNice, nonAttribue, nbNonAttribue: prel.filter(o => !o.entite || o.entite === 'COMMUN' || o.entite === 'REMPLA').length, reste: pro.r2(autorise - verseEhpad) };
   },
+  // v1.3 — « Tu peux te verser maintenant » (variante B, décidée le 01/12/2026). Horloge = mois d'activité :
+  // le travail du mois M est facturé le 25 (export Doctolib), l'argent arrive début M+1, et c'est en M+1 qu'on se le verse.
+  // versable(M) = part % × max(0, facturé total M − dépenses pro sorties du compte pendant M), part = 50 % par défaut (provisions non déduites : la moitié reste sur le pro).
+  // dépenses = tout débit du compte pro du mois sauf les virements vers le perso (PREL.*), le hors exploitation (HE.*) et les mouvements internes.
+  // Un virement pro → perso paie le mois d'activité `mois_paye` (défaut : le mois précédant sa date ; modifiable d'un clic).
+  // maintenant = Σ versable des mois clôturés (export Doctolib présent) − Σ versé depuis le premier mois Doctolib.
+  moisPaye(o) { if (o.mois_paye) return o.mois_paye; const [y, m] = o.date_op.slice(0, 7).split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; },
+  estDepense(o) { return o.compte === 'pro' && o.montant < 0 && o.type !== 'interne_bourso' && !/^(PREL|HE)\./.test(o.categorie || ''); },
+  paie(data, rules, aujourdhui) {
+    const c = pro.cfg(rules); const part = c.part_versee === undefined ? 50 : c.part_versee;
+    const moisDoc = Object.keys(data.doctolib || {}).sort();
+    const auj = (aujourdhui || new Date().toISOString()).slice(0, 7);
+    const res = { cfg: c, part, depuis: moisDoc[0] || null, mois: [], maintenant: null, versable: 0, verse: 0, virements: [], manquants: [] };
+    if (!moisDoc.length) return res;
+    const fin = [auj, moisDoc[moisDoc.length - 1]].sort().pop();
+    // virements listés dès le premier mois Doctolib (pour pouvoir les rattacher) ; comptés seulement si le mois qu'ils paient est dans la période
+    const prel = data.operations.filter(o => o.compte === 'pro' && /^PREL\./.test(o.categorie || '') && (o.date_op.slice(0, 7) >= moisDoc[0] || pro.moisPaye(o) >= moisDoc[0])).sort((a, b) => b.date_op.localeCompare(a.date_op));
+    let cumul = 0;
+    for (const m of stats.plageMois(moisDoc[0], fin)) {
+      const agg = data.doctolib[m]; const T = agg ? agg.entites.TOTAL : null;
+      const facture = T ? pro.r2(T.facture) : null;
+      const depenses = pro.r2(data.operations.filter(o => pro.estDepense(o) && o.date_op.slice(0, 7) === m).reduce((s, o) => s + Math.abs(o.montant), 0));
+      const versable = facture === null ? null : pro.r2(Math.max(0, facture - depenses) * part / 100);
+      const verse = pro.r2(prel.filter(o => pro.moisPaye(o) === m).reduce((s, o) => s + Math.abs(o.montant), 0));
+      const cloture = facture !== null;
+      cumul = pro.r2(cumul + (versable || 0) - verse);
+      res.mois.push({ mois: m, cloture, enCours: m >= auj, facture, depenses, versable, verse, reste: cloture ? pro.r2((versable || 0) - verse) : null, cumul });
+      if (cloture) res.versable = pro.r2(res.versable + versable);
+      res.verse = pro.r2(res.verse + verse);
+      if (!cloture && m < auj) res.manquants.push(m);
+    }
+    res.maintenant = pro.r2(res.versable - res.verse);
+    res.virements = prel;
+    return res;
+  },
   // v1.2 — carte « EHPAD : ce que tu peux te virer ». Par mois depuis le premier export Doctolib : facturé EHPAD, versable = (facturé − fixe) × part,
   // versé = virements PREL.* rattachés à l'EHPAD (mois de rattachement, cf. util.moisOp), reste cumulé = Σ versable − Σ versé.
   // Les virements PREL.KINE sans activité (ni NICE ni EHPAD) sont listés à part : à rattacher d'un clic. REMPLA toujours hors carte.
@@ -2135,6 +2175,7 @@ const tests = {
       ['performance : PEA depuis PRU × parts, AV depuis le fichier, total et courbe valeur / versé', () => { const d = modele.dataDefaut('T'); modele.poserPositions(d, { support: 'PEA', date: '2026-10-26', total: 1300, positions: [{ isin: 'IE0002XZSHO1', nom: 'W', montant: 1300, quantite: 10, pru: 100 }] }); const j = jeu([ligne('2026-09-09', 'VIR Virement vers PEA', '-500,00', P), ligne('2026-10-09', 'VIR Virement vers PEA', '-500,00', P)]); d.operations = j.d.operations; const r = modele.rulesDefaut('T'); const pea = performance.support(d, r, 'PEA'); const t = performance.tous(d, r); const c = performance.courbe(d); return pea.investi === 1000 && pea.source === 'pru' && pea.gain === 300 && pea.pct === 30 && t.supports.length === 1 && t.gain === 300 && c.mois.join() === '2026-09,2026-10' && c.verse.join() === '500,1000' && c.valeur[1] === 1300; }],
       ['Doctolib : deux exports fusionnés sur Session ID, séances non facturées comptées une fois, CA par structure via l\'agenda, totaux de ventilation posés, aucun nom conservé', () => { const H = ['Statut', 'Date de séance', 'Patient', "Chiffre d'affaires", 'Actes', 'Traitement', 'Numéro de facture', 'Date de la facture', 'Type de facture', 'Au cabinet', 'HN', "Dépassements d'honoraires", 'Bilans', 'À domicile', 'Indemnités kilométriques', 'Balnéothérapie', "Propriétaire de l'agenda", "Nom de l'agenda", 'Remplaçant', 'Session ID']; const L = (st, d, pat, ca, ag, id) => [st, d, pat, ca, 'RPE 8.5', 'x', st === 'Facturée' ? '245' : '-', st === 'Facturée' ? d : '-', st === 'Facturée' ? 'FSE' : '-', ca, '-', '-', '-', '-', '-', '-', 'Maxime Belkadi', ag, '-', id]; const feuillesA = [{ nom: 'Synthèse', rows: [['SYNTHÈSE'], ['Structure de facturation', 'MAXIME BELKADI 06701918']] }, { nom: "Détails du chiffre d'affaires", rows: [["DÉTAILS"], ['Période', '01/10/2026 - 28/10/2026'], H, L('Facturée', '01/10/2026', 'A B', 18.79, 'Maxime', 's1'), L('À facturer', '02/10/2026', 'C D', 18.79, 'Maxime', 's2'), L('À facturer', '03/10/2026', 'E F', 24.31, 'Belkadi Maxime', 's3')] }]; const feuillesB = [{ nom: "Détails du chiffre d'affaires", rows: [["DÉTAILS"], H, L('Facturée', '04/10/2026', 'G H', 18.79, 'Belkadi Maxime', 's4'), L('À facturer', '02/10/2026', 'C D', 18.79, 'Maxime', 's2'), L('À facturer', '03/10/2026', 'E F', 24.31, 'Belkadi Maxime', 's3')] }]; const a = doctolib.lire(feuillesA), b = doctolib.lire(feuillesB); const f = doctolib.fusionner([a, b], modele.rulesDefaut('T')); const agg = doctolib.agreger(f, '2026-10'); const d = modele.dataDefaut('T'); doctolib.poser(d, agg); const js = JSON.stringify(d); return doctolib.estExport(feuillesA) && a.structure === 'MAXIME BELKADI 06701918' && a.seances.length === 3 && f.seances.length === 4 && f.doublons === 2 && agg.entites.TOTAL.ca === 80.68 && agg.entites.NICE.ca === 37.58 && agg.entites.NICE.facture === 18.79 && agg.entites.NICE.aFacturer === 18.79 && agg.entites.EHPAD.ca === 43.1 && agg.entites.EHPAD.seances === 2 && agg.actes[0].code === 'RPE' && d.mensuel['2026-10'].doctolib_nice === 37.58 && d.mensuel['2026-10'].doctolib_ehpad === 43.1 && !js.includes('A B') && !js.includes('Patient') && !js.includes('s1'); }],
       ['pro : rétro Nice prévue 24 % cabinet + 15 % domicile sur le facturé, EHPAD autorisé = (facturé − 360) ÷ 2, cumul − versé', () => { const d = modele.dataDefaut('T'); const vide = () => ({ seances: 0, ca: 0, facture: 0, aFacturer: 0, aAssocier: 0, domicile: 0, ik: 0, bilans: 0, caCabinet: 0, caDomicile: 0, factureCabinet: 0, factureDomicile: 0 }); d.doctolib = { '2026-10': { mois: '2026-10', entites: { NICE: Object.assign(vide(), { facture: 1000, factureCabinet: 800, factureDomicile: 200, ca: 1500, caCabinet: 1200, caDomicile: 300 }), EHPAD: Object.assign(vide(), { facture: 3360, ca: 5000 }), AUTRE: vide(), TOTAL: vide() }, actes: [], jours: [] } }; const j = jeu([ligne('2026-10-05', 'VIR SEPA CENTRE DE SOINS DE RIQUIER', '-230,00', B), ligne('2026-10-06', 'VIR SEPA ORPEA', '-360,00', B), ligne('2026-10-13', 'VIR INST JEAN DUPONT', '-1000,00', B), ligne('2026-10-13', 'VIR SEPA JEAN DUPONT', '1000,00', P)]); d.operations = j.d.operations; const r = modele.rulesDefaut('T'); const x = pro.mois(d, r, '2026-10'); const c0 = pro.cumul(d, r); const prel = d.operations.find(o => o.categorie === 'PREL.KINE'); prel.entite = 'EHPAD'; prel.statut = 'valide'; const c = pro.cumul(d, r); return x.nice.retroPrevue === 222 && x.nice.retroPrevueCA === 333 && x.nice.retroPayee === 230 && x.ehpad.autorise === 1500 && x.ehpad.retroPayee === 360 && x.verse === 1000 && c0.nonAttribue === 1000 && c0.reste === 1500 && c.verseEhpad === 1000 && c.reste === 500; }],
+      ['paie v1.3 : versable(M) = 50 % × (facturé total − dépenses sorties en M), virement paie le mois précédent par défaut, rattachable, maintenant = Σ clôturés − Σ versé', () => { const d = modele.dataDefaut('T'); const vide = () => ({ seances: 0, ca: 0, facture: 0, aFacturer: 0, aAssocier: 0, domicile: 0, ik: 0, bilans: 0, caCabinet: 0, caDomicile: 0, factureCabinet: 0, factureDomicile: 0 }); const agg = (m, f) => ({ mois: m, entites: { NICE: vide(), EHPAD: vide(), AUTRE: vide(), TOTAL: Object.assign(vide(), { facture: f, ca: f }) }, actes: [], jours: [] }); d.doctolib = { '2026-09': agg('2026-09', 4000), '2026-10': agg('2026-10', 5000) }; const j = jeu([ligne('2026-09-10', 'VIR SEPA CENTRE DE SOINS DE RIQUIER', '-500,00', B), ligne('2026-09-15', 'PRLV SEPA URSSAF PACA', '-300,00', B), ligne('2026-10-06', 'VIR SEPA ORPEA', '-360,00', B), ligne('2026-10-02', 'VIR INST JEAN DUPONT', '-1000,00', B), ligne('2026-10-02', 'VIR SEPA JEAN DUPONT', '1000,00', P), ligne('2026-11-03', 'VIR INST JEAN DUPONT', '-2000,00', B), ligne('2026-11-03', 'VIR SEPA JEAN DUPONT', '2000,00', P)]); d.operations = j.d.operations; const r = j.r; const x = pro.paie(d, r, '2026-11-30'); const S = x.mois.find(m => m.mois === '2026-09'), O = x.mois.find(m => m.mois === '2026-10'), N = x.mois.find(m => m.mois === '2026-11'); const ok0 = x.depuis === '2026-09' && S.depenses === 800 && S.versable === 1600 && S.verse === 1000 && O.depenses === 360 && O.versable === 2320 && O.verse === 2000 && N.cloture === false && N.enCours && x.manquants.length === 0 && x.maintenant === 920 && x.virements.length === 2; const v = d.operations.find(o => o.compte === 'pro' && o.montant === -2000); engine.rattacherMois(v, '2026-09'); const y = pro.paie(d, r, '2026-11-30'); const ok1 = y.mois.find(m => m.mois === '2026-09').verse === 3000 && y.mois.find(m => m.mois === '2026-10').verse === 0 && y.maintenant === 920; engine.rattacherMois(v, null); const z = pro.paie(d, r, '2026-12-05'); return ok0 && ok1 && v.mois_paye === null && z.manquants.join() === '2026-11' && z.mois.find(m => m.mois === '2026-12').enCours; }],
       ['EHPAD v1.2 : versable = (facturé − 360) ÷ 2 par mois, virement rattaché d\'un clic (mémorisé dans l\'appariement, survit au recalcul), reste cumulé, REMPLA et non rattachés hors compte', () => { const d = modele.dataDefaut('T'); const vide = () => ({ seances: 0, ca: 0, facture: 0, aFacturer: 0, aAssocier: 0, domicile: 0, ik: 0, bilans: 0, caCabinet: 0, caDomicile: 0, factureCabinet: 0, factureDomicile: 0 }); const agg = (m, f) => ({ mois: m, entites: { NICE: vide(), EHPAD: Object.assign(vide(), { facture: f, ca: f }), AUTRE: vide(), TOTAL: vide() }, actes: [], jours: [] }); d.doctolib = { '2026-09': agg('2026-09', 2360), '2026-10': agg('2026-10', 3360) }; const j = jeu([ligne('2026-10-13', 'VIR INST JEAN DUPONT', '-700,00', B), ligne('2026-10-13', 'VIR SEPA JEAN DUPONT', '700,00', P), ligne('2026-10-28', 'VIR INST JEAN DUPONT', '-1500,00', B), ligne('2026-10-28', 'VIR SEPA JEAN DUPONT', '1500,00', P)]); d.operations = j.d.operations; const r = j.r; const e0 = pro.ehpad(d, r); const ok0 = e0.depuis === '2026-09' && e0.mois.length === 3 && e0.mois[0].versable === 1000 && e0.mois[1].versable === 1500 && e0.mois[2].doctolib === false && e0.reste === 2500 && e0.aRattacher.length === 2 && e0.manquants.join() === '2026-11'; const v = d.operations.find(o => o.categorie === 'PREL.KINE' && o.montant === -700); engine.rattacher(d, r, v, 'EHPAD'); engine.run(d, r); const e1 = pro.ehpad(d, r); const ok1 = v.entite === 'EHPAD' && r.appariements.find(a => a.id_pro === v.id).entite === 'EHPAD' && e1.mois[1].verse === 700 && e1.reste === 1800 && e1.aRattacher.length === 1; const w = d.operations.find(o => o.categorie === 'PREL.KINE' && o.montant === -1500); engine.rattacher(d, r, w, 'NICE'); engine.run(d, r); const e2 = pro.ehpad(d, r); const ok2 = w.entite === 'NICE' && e2.aRattacher.length === 0 && e2.reste === 1800 && e2.mois[2].verse === 0; engine.rattacher(d, r, v, null); engine.run(d, r); const ok3 = v.entite === null && !('entite' in r.appariements.find(a => a.id_pro === v.id)) && pro.ehpad(d, r).reste === 2500; return ok0 && ok1 && ok2 && ok3; }],
       ['sankey perso : famille dépliée → liens famille → sous-catégories', () => { const j = jeu([ligne('2026-10-13', 'VIR INST JEAN DUPONT', '-2000,00', B), ligne('2026-10-13', 'VIR SEPA JEAN DUPONT', '2000,00', P), ligne('2026-10-05', 'CARTE 04/10/26 MONOPRIX CB*1', '-100,00', P), ligne('2026-10-06', 'CARTE 05/10/26 PANERA CB*1', '-40,00', P)]); const s = graphes.sankeyPerso(j.d, ['2026-10'], ['ALIM']); const nom = i => s.nodes[i].name; return s.links.some(l => nom(l.source) === 'ALIM' && nom(l.target) === 'ALIM.COURSES' && l.value === 100) && s.links.some(l => nom(l.source) === 'ALIM' && nom(l.target) === 'ALIM.RESTO' && l.value === 40) && graphes.sankeyPerso(j.d, ['2026-10']).links.every(l => nom(l.source) !== 'ALIM'); }],
       ['Doctolib stock : séances anonymisées conservées, import d\'une seule structure puis de l\'autre = même résultat que les deux ensemble, recalcul après changement de légende des agendas', () => { const H = ['Statut', 'Date de séance', 'Patient', "Chiffre d'affaires", 'Actes', 'Traitement', 'Numéro de facture', 'Date de la facture', 'Type de facture', 'Au cabinet', 'HN', "Dépassements d'honoraires", 'Bilans', 'À domicile', 'Indemnités kilométriques', 'Balnéothérapie', "Propriétaire de l'agenda", "Nom de l'agenda", 'Remplaçant', 'Session ID']; const L = (st, d, pat, ca, ag, id, dom) => [st, d, pat, ca, 'RPE 8.5', 'x', '-', '-', '-', dom ? '-' : ca, '-', '-', '-', dom ? ca : '-', dom ? 4 : '-', '-', 'Maxime Belkadi', ag, '-', id]; const F = (rows) => [{ nom: "Détails du chiffre d'affaires", rows: [["DÉTAILS"], H, ...rows] }]; const a = doctolib.lire(F([L('Facturée', '01/10/2026', 'A B', 100, 'Maxime', 's1'), L('Facturée', '02/10/2026', 'C D', 100, 'Maxime', 's2', true), L('À facturer', '03/10/2026', 'E F', 24.31, 'Belkadi Maxime', 's3')])); const b = doctolib.lire(F([L('Facturée', '04/10/2026', 'G H', 1360, 'Belkadi Maxime', 's4'), L('À facturer', '03/10/2026', 'E F', 24.31, 'Belkadi Maxime', 's3')])); const r = modele.rulesDefaut('T'); const d1 = modele.dataDefaut('T'); doctolib.integrer(d1, [a], r); const n1 = d1.doctolib['2026-10'].entites.NICE; const e1 = d1.doctolib['2026-10'].entites.EHPAD; doctolib.integrer(d1, [b], r); const d2 = modele.dataDefaut('T'); doctolib.integrer(d2, [a, b], r); const same = JSON.stringify(Object.assign({}, d1.doctolib['2026-10'], { importe_le: 0 })) === JSON.stringify(Object.assign({}, d2.doctolib['2026-10'], { importe_le: 0 })); const js = JSON.stringify(d1); const E = d1.doctolib['2026-10'].entites; r.config.agendas = { 'Maxime': 'EHPAD', 'Belkadi Maxime': 'NICE' }; doctolib.recalculerTout(d1, r); const E2 = d1.doctolib['2026-10'].entites; return n1.factureCabinet === 100 && n1.factureDomicile === 100 && e1.facture === 0 && same && E.EHPAD.facture === 1360 && E.TOTAL.seances === 4 && E.NICE.factureDomicile === 100 && !js.includes('A B') && !js.includes('Patient') && Object.keys(d1.seances).length === 4 && E2.NICE.facture === 1360 && E2.EHPAD.factureDomicile === 100; }],
@@ -2763,7 +2804,7 @@ function rendrePro() {
   if (!proMois || !mois.includes(proMois)) proMois = mois[mois.length - 1] || null;
   const i = mois.indexOf(proMois);
   $('#pr-mois-lbl').textContent = moisLisible(proMois); $('#pr-prec').disabled = i <= 0; $('#pr-suiv').disabled = i < 0 || i >= mois.length - 1;
-  rendreEhpad(pro.ehpad(etat.data, etat.rules));
+  rendrePaie(pro.paie(etat.data, etat.rules));
   if (!proMois) { $('#pr-chiffres').innerHTML = ''; $('#pr-detail').innerHTML = '<p class="muted small">Importe le CSV du compte pro (Opérations › Importer).</p>'; $('#pr-table tbody').innerHTML = ''; return; }
   const r = proMoisCalc(proMois), prev = i > 0 ? proMoisCalc(mois[i - 1]) : null;
   const chiffre = (lbl, val, delta, cls, filtre) => `<div class="chiffre"${filtre || ''}><div class="lbl">${lbl}</div><div class="big ${cls || ''}">${val}</div>${delta}</div>`;
@@ -2823,11 +2864,11 @@ function rendreAccueil() {
   const auj = new Date().toISOString().slice(0, 7);
   const retard = ['perso', 'pro'].filter(c => !dernier[c] || dernier[c] < auj);
   if (retard.length) items.push({ ico: '⬇️', titre: `Importer les CSV ${retard.join(' et ')}`, sous: `dernier mois importé : ${retard.map(c => `${c} ${dernier[c] || 'jamais'}`).join(', ')}`, go: 'import' });
-  const eh = pro.ehpad(etat.data, etat.rules);
+  const eh = pro.paie(etat.data, etat.rules);
   if (eh.depuis) {
     const manq = eh.manquants.filter(m => m < auj);
-    if (manq.length) items.push({ ico: '🩺', titre: `Export Doctolib manquant : ${manq.map(moisLisible).join(', ')}`, sous: 'Opérations › Importer, export « Détails du chiffre d\'affaires » de l\'EHPAD (pour l\'onglet Pro)', go: 'import' });
-    if (eh.aRattacher.length) items.push({ ico: '💸', titre: `${eh.aRattacher.length} virement${eh.aRattacher.length > 1 ? 's' : ''} pro → perso à rattacher (EHPAD ou Nice)`, sous: 'onglet Pro, carte EHPAD', go: 'pro' });
+    if (manq.length) items.push({ ico: '🩺', titre: `Export Doctolib manquant : ${manq.map(moisLisible).join(', ')}`, sous: 'Opérations › Importer, export « Détails du chiffre d\'affaires » (pour calculer ce que tu peux te verser)', go: 'import' });
+    if (eh.maintenant > 0) items.push({ ico: '💸', titre: `Tu peux te verser ${fmtE(eh.maintenant)}`, sous: `travail clôturé jusqu'à ${moisLisible(eh.mois.filter(m => m.cloture).pop().mois)}, moins ce que tu t'es déjà versé`, go: 'pro' });
   }
   if (!etat.rules.config.titulaire && etat.data.operations.some(o => /^VIR INST /.test(o.cle))) { const dev = engine.devinerTitulaire(etat.data); items.push({ ico: '🔄', titre: dev ? `Tes virements à toi-même : « ${dev} », c'est toi ?` : 'Ton nom, pour reconnaître tes virements à toi-même', sous: dev ? 'un clic et ils se classent seuls, pour toujours' : 'Réglages › Paramètres', go: dev ? 'titulaire:' + dev : 'avance' }); }
   $('#ac-todo-card').classList.toggle('hidden', !items.length);
@@ -2846,6 +2887,33 @@ function rendreAccueil() {
   rendreGrDetail([acMois]);
 }
 // Carte EHPAD (v1.2, onglet Pro) : reste cumulé à se virer, détail par mois, virements pro → perso à rattacher d'un clic
+// v1.3 — variante B : un seul chiffre, « Tu peux te verser maintenant », puis le calcul mois par mois et les virements à rattacher
+function rendrePaie(x) {
+  const z = $('#pr-paie'); const auj = new Date().toISOString().slice(0, 7);
+  if (!x.depuis) { z.innerHTML = `<h2 style="margin:0 0 6px">Tu peux te verser maintenant</h2><p class="muted small" style="margin:0">Il me faut ton export Doctolib (« Détails du chiffre d'affaires », .xlsx) pour connaître ce que tu as facturé : Opérations › Importer. Le CSV Boursorama pro sert aux dépenses et aux virements.</p>`; return; }
+  const manq = x.manquants.filter(m => m < auj);
+  const dernierClos = x.mois.filter(m => m.cloture).pop();
+  const lignes = x.mois.slice().reverse().map(m => {
+    const etat_ = m.cloture ? '' : (m.enCours ? `<span class="muted small">en cours · facture le 25 puis importe l'export Doctolib</span>` : `<span style="color:var(--warn)" class="small">export Doctolib manquant</span>`);
+    return `<tr${m.enCours ? ' style="opacity:.6"' : ''}><td>${moisLisible(m.mois)}${m.mois === (dernierClos && dernierClos.mois) ? ' <span class="small muted">· dernier clôturé</span>' : ''}</td><td class="num">${m.cloture ? fmtE(m.facture) : etat_}</td><td class="num">${fmtE(m.depenses)}</td><td class="num">${m.cloture ? `<b>${fmtE(m.versable)}</b>` : '—'}</td><td class="num">${m.verse ? fmtE(m.verse) : '—'}</td><td class="num ${m.reste !== null && m.reste < 0 ? 'neg' : ''}">${m.reste === null ? '—' : fmtE(m.reste)}</td></tr>`;
+  }).join('');
+  const options = (o) => { const def = pro.moisPaye(Object.assign({}, o, { mois_paye: null })); const choix = x.mois.map(m => m.mois).filter(m => m <= util.mois(o.date_op)); if (!choix.includes(def)) choix.unshift(def); return choix.slice(-6).reverse().map(m => `<option value="${m}"${pro.moisPaye(o) === m ? ' selected' : ''}>${moisLisible(m)}${m === def ? ' (défaut)' : ''}</option>`).join(''); };
+  const virs = x.virements.slice(0, 8).map(o => `<div class="ligne-op" style="padding:6px 2px"><span class="txt"><div class="nom">${esc(norm.nomLisible(o))}</div><small>viré le ${o.date_op}</small></span><span class="mt">${fmtE(Math.abs(o.montant))}</span><label class="small" style="white-space:nowrap">paie <select class="e-paie" data-id="${o.id}">${options(o)}</select></label></div>`).join('');
+  z.innerHTML = `<h2 style="margin:0 0 4px">Tu peux te verser maintenant</h2>
+    <div class="big ${x.maintenant < 0 ? 'neg' : 'pos'}" style="font-size:34px;line-height:1.1">${fmtE(x.maintenant)}</div>
+    <p class="small muted" style="margin:6px 0 0">${dernierClos ? `Jusqu'au travail de <b>${moisLisible(dernierClos.mois)}</b> (facturé ${fmtE(dernierClos.facture)}, dépenses ${fmtE(dernierClos.depenses)} → ${x.part} % = ${fmtE(dernierClos.versable)}), moins ce que tu t'es déjà versé depuis ${moisLisible(x.depuis)} (${fmtE(x.verse)}).` : ''}${manq.length ? ` <span style="color:var(--warn)">Export Doctolib manquant : ${manq.map(moisLisible).join(', ')}.</span>` : ''}</p>
+    <details style="margin-top:10px"><summary class="small" style="cursor:pointer">Comment c'est calculé</summary>
+      <p class="small muted" style="margin:6px 0">Chaque mois d'activité : <b>${x.part} % × (facturé Doctolib − dépenses sorties du compte pro ce mois-là)</b>. Les dépenses, c'est tout ce qui sort du compte pro (rétrocessions, URSSAF, frais, carte…) sauf tes virements vers le perso. L'autre moitié reste sur le pro pour les cotisations et l'impôt. Un virement pro → perso paie par défaut le mois précédent ; tu peux changer le mois qu'il paie ci-dessous.</p>
+      <div style="overflow:auto"><table class="ehpad-table"><thead><tr><th>Mois d'activité</th><th style="text-align:right">Facturé</th><th style="text-align:right">Dépenses</th><th style="text-align:right">À te verser (${x.part} %)</th><th style="text-align:right">Déjà versé</th><th style="text-align:right">Reste</th></tr></thead><tbody>${lignes}</tbody></table></div>
+    </details>
+    ${x.virements.length ? `<h2 style="margin:12px 0 2px;font-size:14px">Tes virements pro → perso <span class="muted small" style="font-weight:400">— quel mois de travail ils paient</span></h2>${virs}${x.virements.length > 8 ? `<p class="small muted" style="margin:6px 0 0">… et ${x.virements.length - 8} plus ancien(s).</p>` : ''}` : `<p class="small muted" style="margin:10px 0 0">Aucun virement pro → perso depuis ${moisLisible(x.depuis)}.</p>`}`;
+  z.querySelectorAll('select.e-paie').forEach(sel => sel.onchange = async () => {
+    const o = etat.data.operations.find(y => y.id === sel.dataset.id); if (!o) return;
+    const def = pro.moisPaye(Object.assign({}, o, { mois_paye: null }));
+    engine.rattacherMois(o, sel.value === def ? null : sel.value); marquer('data');
+    toast(`Virement du ${o.date_op} : paie ${moisLisible(sel.value)}`, 'ok'); rendrePro(); await sauver();
+  });
+}
 function rendreEhpad(eh) {
   const z = $('#ac-ehpad'); const c = eh.cfg;
   if (!eh.depuis) { z.innerHTML = `<p class="muted small" style="margin:0">Dépose ton export Doctolib de l'EHPAD (Opérations › Importer, « Détails du chiffre d'affaires », .xlsx) : la carte calcule (facturé − ${c.ehpad_fixe} €) ÷ 2 et déduit ce que tu t'es déjà viré.</p>`; return; }
@@ -3065,6 +3133,8 @@ $('#cat-retour').onclick = () => montrerEcran('plus');
 // ---------- navigation, tests
 document.querySelectorAll('#nav button').forEach(b => b.onclick = () => montrerEcran(b.dataset.screen));
 $('#btn-tests').onclick = async () => { const r = await tests.runAsync(); const ok = r.filter(x => x.ok).length; $('#tests').innerHTML = `<p><b class="${ok === r.length ? 'test-ok' : 'test-ko'}">${ok} / ${r.length} tests réussis</b></p><ul style="margin:0;padding-left:18px">${r.map(x => `<li class="${x.ok ? 'test-ok' : 'test-ko'}">${x.ok ? '✓' : '✗'} ${esc(x.nom)}${x.err ? ` — ${esc(x.err)}` : ''}</li>`).join('')}</ul>`; };
+// accès du scénario de test (tests/scenario-graphes.js) ; sans effet à l'usage
+window.__core = { pro, engine, stats, util, modele, fmtE };
 })();
 </script>
 </body>
