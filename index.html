@@ -386,7 +386,7 @@ input,select,textarea{max-width:100%}
 <script>
 'use strict';
 // ============================================================ CORE (sans DOM)
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 const SCHEMA = 1;
 
 const util = {
@@ -2877,7 +2877,8 @@ function rendreAccueil() {
     const manq = eh.manquants.filter(m => m < auj);
     if (manq.length) items.push({ ico: '🩺', titre: `Export Doctolib manquant : ${manq.map(moisLisible).join(', ')}`, sous: 'Opérations › Importer, export « Détails du chiffre d\'affaires » (pour calculer ce que tu peux te verser)', go: 'import' });
     if (eh.aConfirmer.length) items.push({ ico: '🧾', titre: `Rétro Riquier à saisir : ${eh.aConfirmer.map(moisLisible).join(', ')}`, sous: 'onglet Pro, d\'après la feuille des titulaires (estimation en attendant)', go: 'pro' });
-    if (eh.maintenant > 0) items.push({ ico: '💸', titre: `Tu peux te verser ${fmtE(eh.maintenant)}`, sous: `travail clôturé jusqu'à ${moisLisible(eh.mois.filter(m => m.cloture).pop().mois)}, moins ce que tu t'es déjà versé`, go: 'pro' });
+    const dc = eh.mois.filter(m => m.cloture).pop();
+    if (dc && dc.versable > 0) items.push({ ico: '💸', titre: `À te verser pour ${moisLisible(dc.mois)} : ${fmtE(dc.versable)}`, sous: `Riquier ${fmtE(dc.riquier.part)} + EHPAD ${fmtE(dc.ehpad.part)}`, go: 'pro' });
   }
   if (!etat.rules.config.titulaire && etat.data.operations.some(o => /^VIR INST /.test(o.cle))) { const dev = engine.devinerTitulaire(etat.data); items.push({ ico: '🔄', titre: dev ? `Tes virements à toi-même : « ${dev} », c'est toi ?` : 'Ton nom, pour reconnaître tes virements à toi-même', sous: dev ? 'un clic et ils se classent seuls, pour toujours' : 'Réglages › Paramètres', go: dev ? 'titulaire:' + dev : 'avance' }); }
   $('#ac-todo-card').classList.toggle('hidden', !items.length);
@@ -2896,42 +2897,33 @@ function rendreAccueil() {
   rendreGrDetail([acMois]);
 }
 // Carte EHPAD (v1.2, onglet Pro) : reste cumulé à se virer, détail par mois, virements pro → perso à rattacher d'un clic
-// v1.4 — un seul chiffre, « Tu peux te verser maintenant » : Riquier (CA − rétro saisie) ÷ 2 + EHPAD (facturé − 360) ÷ 2, par mois d'activité
+// v1.4.1 — « À te verser pour <mois> » : la part du dernier mois clôturé, Riquier (CA − rétro saisie) ÷ 2 + EHPAD (facturé − 360) ÷ 2. Rien d'autre (décision du 01/12/2026 : ni déjà versé, ni reste, ni cumul).
 function rendrePaie(x) {
   const z = $('#pr-paie'); const auj = new Date().toISOString().slice(0, 7);
-  if (!x.depuis) { z.innerHTML = `<h2 style="margin:0 0 6px">Tu peux te verser maintenant</h2><p class="muted small" style="margin:0">Il me faut tes exports Doctolib (« Détails du chiffre d'affaires », .xlsx, Riquier et EHPAD) : Opérations › Importer. Le CSV Boursorama pro sert à repérer tes virements vers le perso.</p>`; return; }
+  if (!x.depuis) { z.innerHTML = `<h2 style="margin:0 0 6px">À te verser</h2><p class="muted small" style="margin:0">Il me faut tes exports Doctolib (« Détails du chiffre d'affaires », .xlsx, Riquier et EHPAD) : Opérations › Importer.</p>`; return; }
   const manq = x.manquants.filter(m => m < auj);
   const dernierClos = x.mois.filter(m => m.cloture).pop();
   const lignes = x.mois.slice().reverse().map(m => {
-    if (!m.cloture) return `<tr${m.enCours ? ' style="opacity:.6"' : ''}><td><b>${moisLisible(m.mois)}</b></td><td colspan="4" class="muted small">${m.enCours ? 'en cours · facture le 25 puis importe les exports Doctolib' : '<span style="color:var(--warn)">exports Doctolib manquants</span>'}</td><td class="num">${m.verse ? fmtE(m.verse) : '—'}</td><td></td></tr>`;
+    if (!m.cloture) return `<tr${m.enCours ? ' style="opacity:.6"' : ''}><td><b>${moisLisible(m.mois)}</b></td><td colspan="4" class="muted small">${m.enCours ? 'en cours · facture le 25 puis importe les exports Doctolib' : '<span style="color:var(--warn)">exports Doctolib manquants</span>'}</td></tr>`;
     const R = m.riquier, E = m.ehpad;
     const retroCell = `<span style="white-space:nowrap">− <input type="number" step="0.01" min="0" class="e-retro" data-mois="${m.mois}" value="${R.retroSaisie === null ? '' : R.retroSaisie}" placeholder="${R.retroEstimee === null ? '' : R.retroEstimee}" style="width:92px;text-align:right" title="rétrocession demandée par les titulaires (feuille du mois)"> €${R.confirmee ? '' : ` <span class="small" style="color:var(--warn)" title="estimation ${x.cfg.nice_cabinet} % cabinet / ${x.cfg.nice_domicile} % domicile, en attendant la feuille">estimée</span>`}</span>`;
-    return `<tr><td><b>${moisLisible(m.mois)}</b>${m.mois === (dernierClos && dernierClos.mois) ? ' <span class="small muted">· dernier clôturé</span>' : ''}</td><td colspan="3" class="small muted">total du mois</td><td class="num"><b>${fmtE(m.versable)}</b></td><td class="num">${m.verse ? fmtE(m.verse) : '—'}</td><td class="num ${m.reste < 0 ? 'neg' : ''}">${fmtE(m.reste)}</td></tr>
-      <tr class="small"><td style="padding-left:18px">↳ Cabinet Riquier</td><td class="num" title="chiffre d'affaires du mois (export Doctolib Nice)">CA ${fmtE(R.ca)}</td><td class="num">${retroCell}</td><td class="num muted">÷ 2</td><td class="num ${R.part < 0 ? 'neg' : ''}">${fmtE(R.part)}</td><td class="num muted">${R.verse ? fmtE(R.verse) : ''}</td><td></td></tr>
-      <tr class="small"><td style="padding-left:18px">↳ EHPAD</td><td class="num" title="facturé du mois (export Doctolib EHPAD)">facturé ${fmtE(E.facture)}</td><td class="num">− ${fmtE(E.retro)}</td><td class="num muted">÷ 2</td><td class="num ${E.part < 0 ? 'neg' : ''}">${fmtE(E.part)}</td><td></td><td></td></tr>`;
+    return `<tr><td><b>${moisLisible(m.mois)}</b></td><td colspan="3"></td><td class="num"><b>${fmtE(m.versable)}</b></td></tr>
+      <tr class="small"><td style="padding-left:18px">↳ Cabinet Riquier</td><td class="num" title="chiffre d'affaires du mois (export Doctolib Nice)">CA ${fmtE(R.ca)}</td><td class="num">${retroCell}</td><td class="num muted">÷ 2</td><td class="num ${R.part < 0 ? 'neg' : ''}">${fmtE(R.part)}</td></tr>
+      <tr class="small"><td style="padding-left:18px">↳ EHPAD</td><td class="num" title="facturé du mois (export Doctolib EHPAD)">facturé ${fmtE(E.facture)}</td><td class="num">− ${fmtE(E.retro)}</td><td class="num muted">÷ 2</td><td class="num ${E.part < 0 ? 'neg' : ''}">${fmtE(E.part)}</td></tr>`;
   }).join('');
-  const options = (o) => { const def = pro.moisPaye(Object.assign({}, o, { mois_paye: null })); const choix = x.mois.map(m => m.mois).filter(m => m <= util.mois(o.date_op)); if (!choix.includes(def)) choix.unshift(def); return choix.slice(-6).reverse().map(m => `<option value="${m}"${pro.moisPaye(o) === m ? ' selected' : ''}>${moisLisible(m)}${m === def ? ' (défaut)' : ''}</option>`).join(''); };
-  const virs = x.virements.slice(0, 8).map(o => `<div class="ligne-op" style="padding:6px 2px"><span class="txt"><div class="nom">${esc(norm.nomLisible(o))}</div><small>viré le ${o.date_op}</small></span><span class="mt">${fmtE(Math.abs(o.montant))}</span><label class="small" style="white-space:nowrap">paie <select class="e-paie" data-id="${o.id}">${options(o)}</select></label></div>`).join('');
-  const phrase = dernierClos ? `${moisLisible(dernierClos.mois)} : Riquier (${fmtE(dernierClos.riquier.ca)} − ${fmtE(dernierClos.riquier.retro)}${dernierClos.riquier.confirmee ? '' : ' estimés'}) ÷ 2 = <b>${fmtE(dernierClos.riquier.part)}</b> · EHPAD (${fmtE(dernierClos.ehpad.facture)} − ${fmtE(dernierClos.ehpad.retro)}) ÷ 2 = <b>${fmtE(dernierClos.ehpad.part)}</b> → ${fmtE(dernierClos.versable)} pour le mois.` : '';
-  z.innerHTML = `<h2 style="margin:0 0 4px">Tu peux te verser maintenant</h2>
-    <div class="big ${x.maintenant < 0 ? 'neg' : 'pos'}" style="font-size:34px;line-height:1.1">${fmtE(x.maintenant)}</div>
+  const phrase = dernierClos ? `Riquier (${fmtE(dernierClos.riquier.ca)} − ${fmtE(dernierClos.riquier.retro)}${dernierClos.riquier.confirmee ? '' : ' estimés'}) ÷ 2 = <b>${fmtE(dernierClos.riquier.part)}</b> · EHPAD (${fmtE(dernierClos.ehpad.facture)} − ${fmtE(dernierClos.ehpad.retro)}) ÷ 2 = <b>${fmtE(dernierClos.ehpad.part)}</b>` : '';
+  z.innerHTML = `<h2 style="margin:0 0 4px">À te verser pour le travail de ${dernierClos ? moisLisible(dernierClos.mois) : '—'}</h2>
+    <div class="big pos" style="font-size:34px;line-height:1.1">${dernierClos ? fmtE(dernierClos.versable) : '—'}</div>
     <p class="small" style="margin:6px 0 0">${phrase}</p>
-    <p class="small muted" style="margin:4px 0 0">Somme des mois clôturés depuis ${moisLisible(x.depuis)} (${fmtE(x.versable)}), moins ce que tu t'es déjà versé (${fmtE(x.verse)}).${manq.length ? ` <span style="color:var(--warn)">Exports Doctolib manquants : ${manq.map(moisLisible).join(', ')}.</span>` : ''}${x.aConfirmer.length ? ` <span style="color:var(--warn)">Rétro Riquier à saisir : ${x.aConfirmer.map(moisLisible).join(', ')} (estimation en attendant).</span>` : ''}</p>
-    <details style="margin-top:10px" open><summary class="small" style="cursor:pointer">Le calcul, mois par mois</summary>
-      <p class="small muted" style="margin:6px 0"><b>Riquier</b> : (chiffre d'affaires du mois − rétrocession demandée par les titulaires, que tu saisis d'après leur feuille) ÷ 2. <b>EHPAD</b> : (facturé du mois − ${fmtE(x.cfg.ehpad_fixe)} de rétro fixe) ÷ 2. Les 50 % couvrent URSSAF, CARPIMKO, impôts et frais : rien d'autre n'est déduit. Un virement pro → perso paie par défaut le mois précédent.</p>
-      <div style="overflow:auto"><table class="ehpad-table"><thead><tr><th>Mois d'activité</th><th style="text-align:right">Base</th><th style="text-align:right">Rétro</th><th></th><th style="text-align:right">À te verser</th><th style="text-align:right">Déjà versé</th><th style="text-align:right">Reste</th></tr></thead><tbody>${lignes}</tbody></table></div>
-    </details>
-    ${x.virements.length ? `<h2 style="margin:12px 0 2px;font-size:14px">Tes virements pro → perso <span class="muted small" style="font-weight:400">— quel mois de travail ils paient</span></h2>${virs}${x.virements.length > 8 ? `<p class="small muted" style="margin:6px 0 0">… et ${x.virements.length - 8} plus ancien(s).</p>` : ''}` : `<p class="small muted" style="margin:10px 0 0">Aucun virement pro → perso depuis ${moisLisible(x.depuis)}.</p>`}`;
+    ${manq.length || x.aConfirmer.length ? `<p class="small" style="margin:4px 0 0;color:var(--warn)">${manq.length ? `Exports Doctolib manquants : ${manq.map(moisLisible).join(', ')}. ` : ''}${x.aConfirmer.length ? `Rétro Riquier à saisir : ${x.aConfirmer.map(moisLisible).join(', ')} (estimation en attendant).` : ''}</p>` : ''}
+    <details style="margin-top:10px" open><summary class="small" style="cursor:pointer">Mois par mois</summary>
+      <p class="small muted" style="margin:6px 0"><b>Riquier</b> : (chiffre d'affaires du mois − rétrocession demandée par les titulaires, que tu saisis d'après leur feuille) ÷ 2. <b>EHPAD</b> : (facturé du mois − ${fmtE(x.cfg.ehpad_fixe)} de rétro fixe) ÷ 2. Les 50 % couvrent URSSAF, CARPIMKO, impôts et frais : rien d'autre n'est déduit.</p>
+      <div style="overflow:auto"><table class="ehpad-table"><thead><tr><th>Mois d'activité</th><th style="text-align:right">Base</th><th style="text-align:right">Rétro</th><th></th><th style="text-align:right">À te verser</th></tr></thead><tbody>${lignes}</tbody></table></div>
+    </details>`;
   z.querySelectorAll('input.e-retro').forEach(inp => inp.onchange = async () => {
     pro.saisirRetro(etat.data, inp.dataset.mois, inp.value); marquer('data');
     toast(inp.value === '' ? `${moisLisible(inp.dataset.mois)} : rétro Riquier effacée (estimation)` : `${moisLisible(inp.dataset.mois)} : rétro Riquier ${fmtE(Number(inp.value))} enregistrée`, 'ok');
     rendrePro(); await sauver();
-  });
-  z.querySelectorAll('select.e-paie').forEach(sel => sel.onchange = async () => {
-    const o = etat.data.operations.find(y => y.id === sel.dataset.id); if (!o) return;
-    const def = pro.moisPaye(Object.assign({}, o, { mois_paye: null }));
-    engine.rattacherMois(o, sel.value === def ? null : sel.value); marquer('data');
-    toast(`Virement du ${o.date_op} : paie ${moisLisible(sel.value)}`, 'ok'); rendrePro(); await sauver();
   });
 }
 function rendreEhpad(eh) {
